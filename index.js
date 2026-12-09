@@ -91,10 +91,18 @@ async function fastifyUnderPressure (fastify, opts = {}) {
   fastify.addHook('onClose', onClose)
 
   opts.exposeStatusRoute = mapExposeStatusRoute(opts.exposeStatusRoute)
+  let statusRouteUrl
 
   if (opts.exposeStatusRoute) {
     const { response: customResponse = {}, ...routeSchemaOpts } = opts.exposeStatusRoute.routeSchemaOpts || {}
     const { 200: custom200 = {}, ...customErrorResponses } = customResponse
+
+    // Record the final status route url, including any prefix
+    fastify.addHook('onRoute', function underPressureStatusRoute (routeOptions) {
+      if (routeOptions.handler === onStatus) {
+        statusRouteUrl = routeOptions.url
+      }
+    })
 
     fastify.route({
       ...opts.exposeStatusRoute.routeOpts,
@@ -235,7 +243,9 @@ async function fastifyUnderPressure (fastify, opts = {}) {
       return
     }
 
-    if (!externalsHealthy) {
+    // Without healthCheckInterval, the status route is the only place the
+    // health check runs again, so it must not be blocked by a failed check
+    if (!externalsHealthy && !(healthCheckInterval <= 0 && isStatusRoute(req))) {
       handlePressure(_pressureHandler, req, reply, next, TYPE_HEALTH_CHECK, undefined)
       return
     }
@@ -246,6 +256,11 @@ async function fastifyUnderPressure (fastify, opts = {}) {
     }
 
     next()
+  }
+
+  function isStatusRoute (req) {
+    return req.routeOptions.url === statusRouteUrl &&
+      (req.routeOptions.method === 'GET' || req.routeOptions.method === 'HEAD')
   }
 
   function sendPressureResponse (reply, next, result) {
@@ -288,20 +303,27 @@ async function fastifyUnderPressure (fastify, opts = {}) {
   async function onStatus (req, reply) {
     const okResponse = { status: 'ok' }
     if (healthCheck) {
+      let checkResult = false
       try {
-        const checkResult = await healthCheck(fastify)
+        checkResult = await healthCheck(fastify)
         if (!checkResult) {
           req.log.error('external health check failed')
-          reply.status(SERVICE_UNAVAILABLE).header('Retry-After', retryAfter)
-          throw underPressureError
         }
-
-        return Object.assign(okResponse, checkResult)
       } catch (err) {
         req.log.error({ err }, 'external health check failed with error')
+      }
+
+      // Without healthCheckInterval, the status route result is the health state
+      if (healthCheckInterval <= 0) {
+        externalsHealthy = !!checkResult
+      }
+
+      if (!checkResult) {
         reply.status(SERVICE_UNAVAILABLE).header('Retry-After', retryAfter)
         throw underPressureError
       }
+
+      return Object.assign(okResponse, checkResult)
     }
 
     return okResponse
