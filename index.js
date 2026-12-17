@@ -315,7 +315,7 @@ async function fastifyUnderPressure (fastify, opts = {}) {
 }
 
 module.exports = fp(fastifyUnderPressure, {
-  fastify: '5.x',
+  fastify: '6.x',
   name: '@fastify/under-pressure'
 })
 module.exports.default = fastifyUnderPressure
