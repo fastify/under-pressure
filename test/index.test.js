@@ -523,6 +523,68 @@ test('should call the external health at every status route, healthCheck throws'
   })
 })
 
+test('should recover through the status route when the initial healthCheck fails and healthCheckInterval is not set', async (t) => {
+  let check = false
+  let calls = 0
+  fastify.register(underPressure, {
+    healthCheck: async () => {
+      calls++
+      return check
+    },
+    exposeStatusRoute: true
+  })
+  fastify.get('/', async () => ({ hello: 'world' }))
+  fastify.post('/status', async () => ({ hello: 'world' }))
+
+  await fastify.ready()
+  t.assert.strictEqual(calls, 1)
+
+  let response = await fastify.inject('/')
+  t.assert.strictEqual(response.statusCode, 503)
+
+  // only the status route itself is let through
+  response = await fastify.inject({ method: 'POST', url: '/status' })
+  t.assert.strictEqual(response.statusCode, 503)
+  t.assert.strictEqual(calls, 1)
+
+  // the dependency recovers
+  check = true
+
+  response = await fastify.inject({ method: 'HEAD', url: '/status' })
+  t.assert.strictEqual(response.statusCode, 200)
+  t.assert.strictEqual(calls, 2)
+
+  response = await fastify.inject('/status')
+  t.assert.strictEqual(response.statusCode, 200)
+  t.assert.deepStrictEqual(response.json(), { status: 'ok' })
+  t.assert.strictEqual(calls, 3)
+
+  response = await fastify.inject('/')
+  t.assert.strictEqual(response.statusCode, 200)
+  t.assert.deepStrictEqual(response.json(), { hello: 'world' })
+  t.assert.strictEqual(fastify.isUnderPressure(), false)
+})
+
+test('should not let the status route change the health state when healthCheckInterval is set', async (t) => {
+  let check = false
+  fastify.register(underPressure, {
+    healthCheck: async () => check,
+    healthCheckInterval: 60000,
+    exposeStatusRoute: true
+  })
+  fastify.get('/', async () => ({ hello: 'world' }))
+
+  await fastify.ready()
+  check = true
+
+  // the periodic check has not run again yet, so the service stays unhealthy
+  let response = await fastify.inject('/status')
+  t.assert.strictEqual(response.statusCode, 503)
+
+  response = await fastify.inject('/')
+  t.assert.strictEqual(response.statusCode, 503)
+})
+
 test('should return custom response if returned from the healthCheck function', (t, done) => {
   t.plan(4)
   fastify.register(underPressure, {
